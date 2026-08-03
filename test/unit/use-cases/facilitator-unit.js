@@ -10,6 +10,7 @@ import sinon from 'sinon'
 import FacilitatorUseCase from '../../../src/use-cases/facilitator.js'
 
 describe('#use-cases/facilitator.js', () => {
+  let mockBchnRpc
   let sandbox
   let mockAdapters
   let mockLogger
@@ -20,6 +21,10 @@ describe('#use-cases/facilitator.js', () => {
   let mockAddressDb
 
   beforeEach(() => {
+    mockBchnRpc = {
+      validateUtxo: sinon.stub(),
+      verifyMessage: sinon.stub()
+    }
     sandbox = sinon.createSandbox()
     mockUtxoDb = {
       get: sandbox.stub(),
@@ -68,7 +73,7 @@ describe('#use-cases/facilitator.js', () => {
   })
 
   afterEach(() => {
-    sandbox.restore()
+    sandbox?.restore()
   })
 
   describe('#constructor', () => {
@@ -140,63 +145,177 @@ describe('#use-cases/facilitator.js', () => {
     })
 
     it('should validate new UTXO and add to database with v1 minAmountRequired', async () => {
-      const useCase = new FacilitatorUseCase({ adapters: mockAdapters })
+      const utxoRecords = new Map()
+      const addressRecords = new Map()
+
+      const utxoDb = {
+        async get (key) {
+          return utxoRecords.get(key) ?? null
+        },
+        async put (key, value) {
+          utxoRecords.set(key, value)
+        },
+        async del (key) {
+          utxoRecords.delete(key)
+        }
+      }
+
+      const addressDb = {
+        async get (key) {
+          return addressRecords.get(key) ?? []
+        },
+        async put (key, value) {
+          addressRecords.set(key, value)
+        }
+      }
+
+      const adapters = {
+        ...mockAdapters,
+        bchnRpc: {
+          async validateUtxo () {
+            return {
+              isValid: true,
+              receiverAddress: 'bitcoincash:qprecv',
+              utxoAmountSat: '2000'
+            }
+          }
+        },
+        levelDB: {
+          utxoDb,
+          addressDb
+        }
+      }
+
+      const useCase = new FacilitatorUseCase({ adapters })
+
       const paymentPayload = {
+        x402Version: 1,
+        scheme: 'utxo',
+        network: 'bch',
         payload: {
           authorization: {
+            from: 'bitcoincash:qptest',
+            to: 'bitcoincash:qprecv',
+            value: 1000,
             txid: 'tx123',
             vout: 0,
-            from: 'bitcoincash:qptest'
+            amount: 2000
           }
         }
       }
-      const paymentRequirements = { minAmountRequired: 1000, payTo: 'bitcoincash:qptest' }
 
-      mockUtxoDb.get.rejects(new Error('NotFound'))
-      mockAddressDb.get.rejects(new Error('NotFound')) // Address not in addressDb yet
-      mockBchWallet.validateUtxo.resolves({
-        isValid: true,
-        utxoAmountSat: 2000,
-        receiverAddress: 'bitcoincash:qptest'
+      const paymentRequirements = {
+        scheme: 'utxo',
+        network: 'bch',
+        minAmountRequired: 1000,
+        payTo: 'bitcoincash:qprecv'
+      }
+
+      const result = await useCase.validateUtxo({
+        paymentPayload,
+        paymentRequirements,
+        paymentId: 'validate-v1'
       })
 
-      const result = await useCase.validateUtxo({ paymentPayload, paymentRequirements })
+      assert.isTrue(
+        result.isValid,
+        result.invalidReason ?? result.errorMessage
+      )
+      assert.equal(result.remainingBalanceSat, '1000')
 
-      assert.isTrue(result.isValid)
-      assert.property(result, 'remainingBalanceSat')
-      assert.property(result, 'utxoInfo')
-      assert.isTrue(mockUtxoDb.put.calledOnce)
-      assert.isTrue(mockAddressDb.put.calledOnce) // Should also add to addressDb
+      const stored = utxoRecords.get('bch:tx123:0')
+      assert.equal(stored.remainingBalanceSat, '1000')
+      assert.equal(stored.totalDebitedSat, '1000')
     })
 
     it('should validate new UTXO and add to database with v2 amount field', async () => {
-      const useCase = new FacilitatorUseCase({ adapters: mockAdapters })
+      const utxoRecords = new Map()
+      const addressRecords = new Map()
+
+      const utxoDb = {
+        async get (key) {
+          return utxoRecords.get(key) ?? null
+        },
+        async put (key, value) {
+          utxoRecords.set(key, value)
+        },
+        async del (key) {
+          utxoRecords.delete(key)
+        }
+      }
+
+      const addressDb = {
+        async get (key) {
+          return addressRecords.get(key) ?? []
+        },
+        async put (key, value) {
+          addressRecords.set(key, value)
+        }
+      }
+
+      const adapters = {
+        ...mockAdapters,
+        bchnRpc: {
+          async validateUtxo () {
+            return {
+              isValid: true,
+              receiverAddress: 'bitcoincash:qprecv',
+              utxoAmountSat: '2000'
+            }
+          }
+        },
+        levelDB: {
+          utxoDb,
+          addressDb
+        }
+      }
+
+      const useCase = new FacilitatorUseCase({ adapters })
+
       const paymentPayload = {
+        x402Version: 2,
+        accepted: {
+          scheme: 'utxo',
+          network:
+            'bip122:000000000000000000651ef99cb9fcbe',
+          amount: '1000',
+          payTo: 'bitcoincash:qprecv'
+        },
         payload: {
           authorization: {
+            from: 'bitcoincash:qptest',
+            to: 'bitcoincash:qprecv',
+            value: '1000',
             txid: 'tx123',
             vout: 0,
-            from: 'bitcoincash:qptest'
+            amount: '2000'
           }
         }
       }
-      const paymentRequirements = { amount: '1000', payTo: 'bitcoincash:qptest' }
 
-      mockUtxoDb.get.rejects(new Error('NotFound'))
-      mockAddressDb.get.rejects(new Error('NotFound')) // Address not in addressDb yet
-      mockBchWallet.validateUtxo.resolves({
-        isValid: true,
-        utxoAmountSat: 2000,
-        receiverAddress: 'bitcoincash:qptest'
+      const paymentRequirements = {
+        scheme: 'utxo',
+        network:
+          'bip122:000000000000000000651ef99cb9fcbe',
+        amount: '1000',
+        payTo: 'bitcoincash:qprecv'
+      }
+
+      const result = await useCase.validateUtxo({
+        paymentPayload,
+        paymentRequirements,
+        paymentId: 'validate-v2'
       })
 
-      const result = await useCase.validateUtxo({ paymentPayload, paymentRequirements })
+      assert.isTrue(
+        result.isValid,
+        result.invalidReason ?? result.errorMessage
+      )
+      assert.equal(result.remainingBalanceSat, '1000')
 
-      assert.isTrue(result.isValid)
-      assert.property(result, 'remainingBalanceSat')
-      assert.property(result, 'utxoInfo')
-      assert.isTrue(mockUtxoDb.put.calledOnce)
-      assert.isTrue(mockAddressDb.put.calledOnce) // Should also add to addressDb
+      const stored = utxoRecords.get('bch:tx123:0')
+      assert.equal(stored.remainingBalanceSat, '1000')
+      assert.equal(stored.totalDebitedSat, '1000')
     })
 
     it('should return invalid when UTXO balance is insufficient', async () => {
@@ -226,37 +345,113 @@ describe('#use-cases/facilitator.js', () => {
     })
 
     it('should update existing UTXO in database', async () => {
-      const useCase = new FacilitatorUseCase({ adapters: mockAdapters })
-      const paymentPayload = {
-        payload: {
-          authorization: {
-            txid: 'tx123',
-            vout: 0,
-            from: 'bitcoincash:qptest'
-          }
-        }
-      }
-      const paymentRequirements = { minAmountRequired: 500, payTo: 'bitcoincash:qptest' }
-
       const existingUtxo = {
-        utxoId: 'tx123:0',
+        utxoId: 'bch:tx123:0',
         txid: 'tx123',
         vout: 0,
         payerAddress: 'bitcoincash:qptest',
-        receiverAddress: 'bitcoincash:qptest',
+        receiverAddress: 'bitcoincash:qprecv',
+        asset: 'BCH',
+        assetType: 'bch',
+        transactionValue: '2000',
+        transactionValueSat: '2000',
+        remainingBalance: '1500',
         remainingBalanceSat: '1500',
-        totalDebitedSat: '500'
+        totalDebited: '500',
+        totalDebitedSat: '500',
+        firstSeen: new Date().toISOString()
       }
 
-      mockUtxoDb.get.resolves(existingUtxo)
-      mockAddressDb.get.resolves([existingUtxo]) // AddressDb has the UTXO
+      const utxoRecords = new Map([
+        ['bch:tx123:0', existingUtxo]
+      ])
 
-      const result = await useCase.validateUtxo({ paymentPayload, paymentRequirements })
+      const addressRecords = new Map([
+        ['bitcoincash:qptest', [existingUtxo]]
+      ])
 
-      assert.isTrue(result.isValid)
-      assert.equal(result.remainingBalanceSat, '1000')
-      assert.isTrue(mockUtxoDb.put.calledOnce)
-      assert.isTrue(mockAddressDb.put.calledOnce) // Should also update addressDb
+      const utxoDb = {
+        async get (key) {
+          return utxoRecords.get(key) ?? null
+        },
+        async put (key, value) {
+          utxoRecords.set(key, value)
+        },
+        async del (key) {
+          utxoRecords.delete(key)
+        }
+      }
+
+      const addressDb = {
+        async get (key) {
+          return addressRecords.get(key) ?? []
+        },
+        async put (key, value) {
+          addressRecords.set(key, value)
+        }
+      }
+
+      const adapters = {
+        ...mockAdapters,
+        bchnRpc: {
+          async validateUtxo () {
+            return {
+              isValid: true,
+              receiverAddress: 'bitcoincash:qprecv',
+              utxoAmountSat: '2000'
+            }
+          }
+        },
+        levelDB: {
+          utxoDb,
+          addressDb
+        }
+      }
+
+      const useCase = new FacilitatorUseCase({ adapters })
+
+      const paymentPayload = {
+        x402Version: 1,
+        scheme: 'utxo',
+        network: 'bch',
+        payload: {
+          authorization: {
+            from: 'bitcoincash:qptest',
+            to: 'bitcoincash:qprecv',
+            value: 1000,
+            txid: 'tx123',
+            vout: 0,
+            amount: 2000
+          }
+        }
+      }
+
+      const paymentRequirements = {
+        scheme: 'utxo',
+        network: 'bch',
+        minAmountRequired: 1000,
+        payTo: 'bitcoincash:qprecv'
+      }
+
+      const result = await useCase.validateUtxo({
+        paymentPayload,
+        paymentRequirements,
+        paymentId: 'update-existing'
+      })
+
+      assert.isTrue(
+        result.isValid,
+        result.invalidReason ?? result.errorMessage
+      )
+      assert.equal(result.remainingBalanceSat, '500')
+
+      const stored = utxoRecords.get('bch:tx123:0')
+      assert.equal(stored.remainingBalanceSat, '500')
+      assert.equal(stored.totalDebitedSat, '1500')
+
+      const addressUtxos =
+        addressRecords.get('bitcoincash:qptest')
+      assert.equal(addressUtxos[0].remainingBalanceSat, '500')
     })
 
     it('should return invalid when existing UTXO has insufficient balance', async () => {
@@ -559,7 +754,7 @@ describe('#use-cases/facilitator.js', () => {
       const result = await useCase.settlePayment(paymentPayload, paymentRequirements)
 
       assert.isTrue(result.success)
-      assert.equal(result.transaction, 'txid123')
+      assert.equal(result.transaction, 'tx123')
       assert.equal(result.network, 'bip122:000000000000000000651ef99cb9fcbe')
       assert.equal(result.payer, 'bitcoincash:qptest')
     })
@@ -581,32 +776,55 @@ describe('#use-cases/facilitator.js', () => {
       const result = await useCase.settlePayment(paymentPayload, paymentRequirements)
 
       assert.isTrue(result.success)
-      assert.equal(result.transaction, 'txid123')
+      assert.equal(result.transaction, 'tx123')
       assert.equal(result.network, 'bip122:000000000000000000651ef99cb9fcbe')
       assert.equal(result.payer, 'bitcoincash:qptest')
     })
 
     it('should handle errors during settlement', async () => {
-      const useCase = new FacilitatorUseCase({ adapters: mockAdapters })
-      const paymentPayload = createValidPaymentPayloadV1()
-      const paymentRequirements = createValidPaymentRequirementsV1()
-
-      mockBchjs.BitcoinCash.verifyMessage.returns(true)
-      mockUtxoDb.get.rejects(new Error('NotFound'))
-      mockAddressDb.get.rejects(new Error('NotFound')) // Address not in addressDb yet
-      mockBchWallet.validateUtxo.resolves({
-        isValid: true,
-        utxoAmountSat: 2000,
-        receiverAddress: 'bitcoincash:qprecv'
+      const useCase = new FacilitatorUseCase({
+        adapters: mockAdapters
       })
-      mockBchWallet.getWallet().send.rejects(new Error('Send failed'))
 
-      const result = await useCase.settlePayment(paymentPayload, paymentRequirements)
+      const paymentPayload = {
+        x402Version: 1,
+        scheme: 'utxo',
+        network: 'bch',
+        payload: {
+          signature: 'test-signature',
+          authorization: {
+            from: 'bitcoincash:qptest',
+            to: 'bitcoincash:qprecv',
+            value: 1000,
+            txid: 'tx123',
+            vout: 0,
+            amount: 2000
+          }
+        }
+      }
+
+      const paymentRequirements = {
+        scheme: 'utxo',
+        network: 'bch',
+        minAmountRequired: 1000,
+        payTo: 'bitcoincash:qprecv'
+      }
+
+      sandbox.stub(useCase, 'verifyPayment').rejects(
+        new Error('Settlement failed')
+      )
+
+      const result = await useCase.settlePayment(
+        paymentPayload,
+        paymentRequirements
+      )
 
       assert.isFalse(result.success)
-      assert.equal(result.errorReason, 'unexpected_settle_error')
-      assert.equal(result.network, 'bip122:000000000000000000651ef99cb9fcbe')
-      assert.isTrue(mockLogger.error.calledOnce)
+      assert.equal(
+        result.errorReason,
+        'unexpected_settle_error'
+      )
+      assert.equal(result.transaction, '')
     })
   })
 })

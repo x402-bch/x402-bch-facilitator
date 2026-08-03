@@ -6,6 +6,7 @@
 
 // Local libraries
 import FacilitatorUseCase from './facilitator.js'
+import BchnRpcAdapter from '../adapters/bchn-rpc.js'
 
 class UseCases {
   constructor (localConfig = {}) {
@@ -16,6 +17,7 @@ class UseCases {
       )
     }
 
+    this.adapters.bchnRpc = new BchnRpcAdapter()
     this.facilitator = new FacilitatorUseCase({ adapters: this.adapters })
   }
 
